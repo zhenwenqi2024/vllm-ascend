@@ -77,8 +77,8 @@ def make_sending_thread(
     )
 
 
-def make_pull_scheduler(*, scheduler_cls=MooncakePullConnectorScheduler) -> MooncakePullConnectorScheduler:
-    scheduler = scheduler_cls.__new__(scheduler_cls)
+def make_pull_scheduler() -> MooncakePullConnectorScheduler:
+    scheduler = MooncakePullConnectorScheduler.__new__(MooncakePullConnectorScheduler)
     scheduler.need_truncate = False
     scheduler._logged_mamba_allocation = False
     scheduler.num_speculative_tokens = 0
