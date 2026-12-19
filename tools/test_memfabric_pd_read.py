@@ -88,12 +88,6 @@ def _parse_args() -> argparse.Namespace:
         help="Number of bytes in the Prefill source buffer.",
     )
     parser.add_argument(
-        "--dst-memory",
-        choices=("npu",),
-        default="npu",
-        help="Use NPU memory for the Decode destination.",
-    )
-    parser.add_argument(
         "--timeout",
         type=_positive_float,
         default=DEFAULT_TIMEOUT_SECONDS,
@@ -287,7 +281,7 @@ def _run_decode(args: argparse.Namespace) -> None:
             _, engine = _new_transfer_engine("decode", args.local_ip, args.device_id)
             print(
                 f"[D] read: peer_session={metadata['session']}, "
-                f"local_dst_{args.dst_memory}={hex(destination.data_ptr())}, "
+                f"local_dst_npu={hex(destination.data_ptr())}, "
                 f"peer_src_hbm={hex(int(metadata['source_ptr']))}, bytes={num_bytes}",
                 flush=True,
             )
@@ -309,7 +303,6 @@ def _run_decode(args: argparse.Namespace) -> None:
                 "ok": True,
                 "num_bytes": num_bytes,
                 "sha256": actual_hash,
-                "dst_memory": args.dst_memory,
             }
         except Exception as error:
             operation_error = error
@@ -335,8 +328,7 @@ def _run_decode(args: argparse.Namespace) -> None:
         assert result is not None
         _send_json(conn, result)
         print(
-            f"[D] PASS: ret=0, bytes={result['num_bytes']}, "
-            f"sha256={result['sha256']}, destination={result['dst_memory']}",
+            f"[D] PASS: ret=0, bytes={result['num_bytes']}, sha256={result['sha256']}, destination=npu",
             flush=True,
         )
 
