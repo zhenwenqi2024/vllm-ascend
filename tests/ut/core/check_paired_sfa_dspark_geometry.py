@@ -45,6 +45,7 @@ def main():
         attention_config=SimpleNamespace(indexer_kv_dtype="int8"),
         model_config=SimpleNamespace(
             dtype=torch.bfloat16,
+            max_model_len=8192,
             hf_text_config=SimpleNamespace(
                 model_type="kimi_linear", kv_lora_rank=512, qk_rope_head_dim=64, index_head_dim=128
             ),
@@ -112,8 +113,8 @@ def main():
             get_kv_cache_config=lambda cfg: MambaManager.layer_config(mamba), is_draft_layer=False
         ),
     }
-    for index in range(5):
-        name = f"model.layers.{93 + index}.self_attn.attn"
+    draft_names = [f"model.layers.{93 + index}.self_attn.attn" for index in range(5)]
+    for name in draft_names:
         layers[name] = make_mla(name, args.draft_cache_dtype, sparse=False)
 
     with patch.object(attn_utils, "get_layers_from_vllm_config", return_value=layers):
@@ -121,7 +122,7 @@ def main():
 
     assert captured.keys() == layers.keys(), "Worker conversion dropped a cache owner"
     assert captured[target].cache_sparse_sfa_c8
-    assert all(captured[name].is_draft for name in layers if name.startswith("model.layers."))
+    assert all(captured[name].is_draft for name in draft_names)
     summary = {
         name: {
             "type": type(spec).__name__,
@@ -135,8 +136,15 @@ def main():
         }
         for name, spec in captured.items()
     }
-    target_only = {name: spec for name, spec in captured.items() if not name.startswith("model.layers.")}
+    target_only = {name: spec for name, spec in captured.items() if name not in draft_names}
     groups = paired_sfa_cache.paired_sfa_cache_groups(config, target_only)
+    target_bytes = paired_sfa_cache.paired_sfa_pool_bytes(groups)
+    full_groups = paired_sfa_cache.paired_sfa_cache_groups(config, captured)
+    planned_drafts = [name for group in full_groups for name in group.layer_names if name in draft_names]
+    assert sorted(planned_drafts) == sorted(draft_names), "Each DSpark draft layer must be planned exactly once"
+    draft_bytes = sum(captured[name].page_size_bytes for name in draft_names)
+    full_bytes = paired_sfa_cache.paired_sfa_pool_bytes(full_groups)
+    assert full_bytes - target_bytes == draft_bytes, "Draft pool growth must match all five draft pages"
     print(
         json.dumps(
             {
@@ -144,7 +152,9 @@ def main():
                 "specs": summary,
                 "target_only_plan": "passed",
                 "target_only_group_count": len(groups),
-                "target_only_pool_bytes": paired_sfa_cache.paired_sfa_pool_bytes(groups),
+                "target_only_pool_bytes": target_bytes,
+                "draft_pool_bytes": draft_bytes,
+                "full_pool_bytes": full_bytes,
             },
             indent=2,
         )

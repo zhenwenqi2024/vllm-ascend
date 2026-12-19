@@ -2,8 +2,10 @@ pr: 27212
 entries:
   - category: breaking
     text: >-
-      SFA decode no longer supports sparse KV offload to host memory.
-      To avoid startup errors, remove `sparse_kv_offload_config` from
-      `--additional-config` even if disabled and replace `SfaRemoteD2HConnector`
-      on both peers with a supported connector such as `MooncakeConnectorV2`.
-      Reserve enough NPU memory for the full active SFA decode KV cache.
+      Remove `sparse_kv_offload_config` from `--additional-config` even if disabled
+      to avoid a startup error.
+      Ordinary SFA Decode now needs NPU memory for the full active KV cache.
+      For shared Prefill buffers, replace `SfaRemoteD2HConnector` with
+      `MooncakeConnectorV2` using `use_layerwise: true` on both endpoints and
+      the D-first proxy as shown in the
+      [migration guide](https://docs.vllm.ai/projects/ascend/en/main/user_guide/feature_guide/layerwise_kv_cache_offloading.html#migrate-sparse-kv-offload).

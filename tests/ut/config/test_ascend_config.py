@@ -2411,6 +2411,23 @@ class TestTopLevelSwitchTypeValidation(TestBase):
 
     @_clean_up
     @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
+    def test_removed_sparse_kv_offload_key_is_rejected_with_or_without_omni(self, mock_fix):
+        for omni in (False, True):
+            for enabled in (False, True):
+                with self.subTest(omni=omni, enabled=enabled):
+                    config = VllmConfig()
+                    config.additional_config = {"sparse_kv_offload_config": {"enabled": enabled}}
+                    with (
+                        patch(
+                            "vllm_ascend.ascend_config.importlib.util.find_spec",
+                            return_value=object() if omni else None,
+                        ),
+                        self.assertRaisesRegex(ValueError, "sparse_kv_offload_config has been removed"),
+                    ):
+                        init_ascend_config(config)
+
+    @_clean_up
+    @patch("vllm_ascend.platform.NPUPlatform.check_and_update_config")
     def test_unknown_top_level_key_is_rejected(self, mock_fix):
         # A typo'd top-level key (not a declared field, not a bypass key) flows
         # into kwargs and extra="forbid" catches it. Previously the factory

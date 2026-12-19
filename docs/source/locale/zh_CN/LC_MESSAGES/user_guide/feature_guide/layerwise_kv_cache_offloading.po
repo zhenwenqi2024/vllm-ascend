@@ -19,17 +19,65 @@ msgstr ""
 "Generated-By: detect_po_changes.py\n"
 
 msgid "# Layerwise KV Cache Offloading Guide"
-msgstr ""
+msgstr "# 逐层 KV 缓存卸载指南"
 
 msgid ""
 "In a disaggregated Prefill/Decode (PD) deployment, layerwise Prefill offload\n"
-"reuses NPU KV buffers across layers on Prefill. Decode keeps its active KV cache in NPU memory."
-msgstr ""
+"reuses NPU KV buffers across layers on Prefill. Ordinary SFA Decode keeps its\n"
+"active KV cache on the NPU. [HiSparse](hisparse.md) has its own Host pool."
+msgstr "在 Prefill 和 Decode 分离（PD 分离）部署中，逐层 Prefill 卸载让多个 Prefill 层复用 NPU 上的 KV 缓冲区。普通 SFA Decode 将活跃 KV 缓存保留在 NPU 上。[HiSparse](hisparse.md) 使用独立的 Host 内存池。"
 
 msgid ""
 "For the underlying architecture and implementation details, see\n"
 "[Layerwise KV Cache Offloading Design](../../developer_guide/Design_Documents/layerwise_kv_cache_offloading.md)."
-msgstr ""
+msgstr "有关架构和实现细节，请参阅[逐层 KV 缓存卸载设计](../../developer_guide/Design_Documents/layerwise_kv_cache_offloading.md)。"
+
+msgid "## Choosing a deployment"
+msgstr "## 选择部署方式"
+
+msgid "| Deployment | Support and requirements |"
+msgstr "| 部署方式 | 支持情况和要求 |"
+
+msgid "| Layerwise Prefill with ordinary Decode | Supported for the models below. Pair AscendStore with V2 Push on Prefill. Decode needs V2 Push and enough NPU memory for the active KV cache. |"
+msgstr "| 逐层 Prefill 与普通 Decode | 支持下表所列模型。Prefill 端将 AscendStore 与 V2 Push 配合使用。Decode 端使用 V2 Push，并为活跃 KV 缓存预留足够的 NPU 内存。 |"
+
+msgid "| HiSparse Decode without shared Prefill buffers | Use `HiSparseConnector` with `MooncakeConnectorV2` on Decode and select MemFabric on both V2 endpoints. Pull is the default. Prefill can run without AscendStore. |"
+msgstr "| HiSparse Decode，Prefill 不共享缓冲区 | Decode 端同时使用 `HiSparseConnector` 和 `MooncakeConnectorV2`，两端的 V2 均选择 MemFabric。默认采用 Pull 模式。Prefill 端可不使用 AscendStore。 |"
+
+msgid "| Shared Prefill buffers with HiSparse Decode | Use AscendStore on Prefill and V2 MemFabric Push on both endpoints. Use eager Prefill, equal TP sizes and PP=PCP=DCP=1. Pull cannot release a shared slot safely. |"
+msgstr "| Prefill 共享缓冲区与 HiSparse Decode | Prefill 端使用 AscendStore，两端使用 V2 MemFabric Push。Prefill 端使用 eager 模式，两端 TP 相同且 PP=PCP=DCP=1。Pull 无法安全释放共享缓冲区。 |"
+
+msgid "| HiSparse with AscendStore on the same instance | Use the [single-node pooling setup](hisparse.md#combining-hisparse-with-ascendstore) with both children in `kv_both` mode. Adding a PD connector to that pair is unsupported. |"
+msgstr "| 同一实例使用 HiSparse 和 AscendStore | 采用 [HiSparse 指南](hisparse.md)中的单节点缓存池配置，两个子连接器均使用 `kv_both`。该组合不支持再添加 PD 连接器。 |"
+
+msgid "| DSpark with shared Prefill buffers | The Store holds target KV only. New requests recompute the prefix to build draft KV. Later chunks of the same request can reload earlier target pages. DSpark with HiSparse PD is unverified. |"
+msgstr "| DSpark 与 Prefill 共享缓冲区 | Store 仅保存目标模型的 KV。新请求重新计算前缀，生成草稿模型的 KV。同一请求后续分块可以重新加载此前的目标模型 KV 页。DSpark 与 HiSparse PD 的组合尚未验证。 |"
+
+msgid "## Migrating from sparse KV offload {: #migrate-sparse-kv-offload }"
+msgstr "## 从稀疏 KV 卸载迁移 {: #migrate-sparse-kv-offload }"
+
+msgid ""
+"Remove `sparse_kv_offload_config` from `--additional-config` even if it was\n"
+"disabled. The key now causes a startup error. For standalone SFA Decode,\n"
+"reserve NPU memory for the full active KV cache. Reduce concurrency or the\n"
+"context limit if necessary. The old Host offload and DSpark draft-prefix\n"
+"transfer have no direct replacement."
+msgstr "请从 `--additional-config` 中删除 `sparse_kv_offload_config`，即使已禁用也要删除。保留该配置会导致启动失败。单独部署 SFA Decode 时，请为全部活跃 KV 缓存预留足够的 NPU 内存，必要时降低并发数或上下文长度上限。原有的 Host 卸载和 DSpark 草稿模型前缀传输功能没有直接替代方案。"
+
+msgid ""
+"If you also used `SfaRemoteD2HConnector` with shared Prefill buffers, follow the\n"
+"[two endpoint examples](#layerwise-pd-transfer) and start the\n"
+"[D-first proxy](#3-start-the-pd-proxy). Set `use_layerwise: true` on both\n"
+"`MooncakeConnectorV2` endpoints. Renaming the connector alone selects Pull\n"
+"and fails the buffer reuse check."
+msgstr "若原先将 `SfaRemoteD2HConnector` 与 Prefill 共享缓冲区配合使用，请参照[两端配置示例](#layerwise-pd-transfer)并启动 [D-first 代理](#3-start-the-pd-proxy)。将两端的 `MooncakeConnectorV2` 都设为 `use_layerwise: true`。仅更改连接器名称会启用默认的 Pull 模式，无法通过缓冲区复用检查。"
+
+msgid ""
+"V2 uses the Mooncake transport by default. To use MemFabric, set\n"
+"`transfer_backend: \"memfabric\"` on both V2 endpoints. Its default\n"
+"`memfabric_transfer_protocol` is `device_urma`. Select a protocol supported\n"
+"by both peers. The AscendStore backend is a separate choice."
+msgstr "V2 默认使用 Mooncake 传输。要使用 MemFabric，请在两端的 V2 连接器中设置 `transfer_backend: \"memfabric\"`。此时 `memfabric_transfer_protocol` 默认为 `device_urma`。请选择两端均支持的协议。AscendStore 后端需单独选择。"
 
 msgid "## Supported Models"
 msgstr "## 支持的模型"
@@ -84,8 +132,8 @@ msgstr ""
 msgid "## 1. Preparation"
 msgstr "## 1. 准备工作"
 
-msgid "### Prefill Nodes"
-msgstr "### Prefill 节点"
+msgid "### Prefill Nodes {: #prefill-nodes }"
+msgstr "### Prefill 节点 {: #prefill-nodes }"
 
 msgid ""
 "For Mooncake Store, follow the setup in\n"
@@ -95,7 +143,7 @@ msgid ""
 "cache layout and deployment requirements.\n"
 "For MemCache, follow the [MemCache setup](kv_cache_pool_ascend_store.md#scenario-2-memcache-backend)\n"
 "for your hardware. This example uses Device UB on 950PR and 950DT Products."
-msgstr ""
+msgstr "使用 Mooncake Store 时，请参阅 [Mooncake 逐层 KV 缓存池](mooncake_layerwise_adaptation_and_optimization.md)。多缓存组模型的缓存布局和部署要求见 [Mooncake 逐层混合注意力](mooncake_hybrid_attention.md)。使用 MemCache 时，请参照相应硬件的 [MemCache 配置](kv_cache_pool_ascend_store.md#scenario-2-memcache-backend)。本例在 950PR 和 950DT 产品上使用 Device UB。"
 
 msgid "=== \"950PR and 950DT Products (Device UB)\""
 msgstr "=== \"Ascend 950PR&950DT系列产品 (Device UB)\""
@@ -152,8 +200,8 @@ msgstr ""
 "- 当在 `AscendStoreConnector` 上通过 `use_layerwise: true` 启用图执行时，\n"
 "  请使用 `PIECEWISE` 图模式。"
 
-msgid "### Configure Layerwise PD Transfer (MooncakeConnectorV2)"
-msgstr "### 配置逐层 PD 传输（MooncakeConnectorV2）"
+msgid "### Configure Layerwise PD Transfer (MooncakeConnectorV2) {: #layerwise-pd-transfer }"
+msgstr "### 配置逐层 PD 传输（MooncakeConnectorV2） {: #layerwise-pd-transfer }"
 
 msgid ""
 "Use `MooncakeConnectorV2` with `use_layerwise: true` on both endpoints to\n"
@@ -166,7 +214,7 @@ msgstr ""
 "请保留你的 PD 部署中的模型与并行配置选项。将这些选项添加到 Prefill 启动命令中。"
 
 msgid "Configure the layerwise PD connector on Decode as follows."
-msgstr ""
+msgstr "在 Decode 端按以下方式配置逐层 PD 连接器。"
 
 msgid "### Optional Decode KV Cache Pooling"
 msgstr "### 可选的 Decode KV 缓存池化"
@@ -197,8 +245,8 @@ msgstr ""
 "[AscendStore 消费端选项](kv_cache_pool_ascend_store.md#kv-transfer-config-common-parameters)\n"
 "启用 Decode 的缓存池访问。"
 
-msgid "Decode keeps its active KV cache in NPU memory."
-msgstr "Decode 将其活跃的 KV 缓存保留在 NPU 内存中。"
+msgid "In this example, pooling saves and restores prefixes. The active Decode KV cache stays on the NPU."
+msgstr "在此示例中，缓存池负责保存和恢复前缀，Decode 的活跃 KV 缓存保留在 NPU 上。"
 
 msgid "### Prefill Buffer and Prefetch Options (AscendStoreConnector)"
 msgstr "### Prefill 缓冲区与预取选项（AscendStoreConnector）"
@@ -249,7 +297,7 @@ msgid "The following log confirms that buffer reuse is enabled:"
 msgstr "以下日志确认缓冲区复用已启用："
 
 msgid "## 3. Start the PD Proxy {: #3-start-the-pd-proxy }"
-msgstr ""
+msgstr "## 3. 启动 PD 代理 {: #3-start-the-pd-proxy }"
 
 msgid ""
 "Start Prefill and Decode with the matching connector configurations for your\n"

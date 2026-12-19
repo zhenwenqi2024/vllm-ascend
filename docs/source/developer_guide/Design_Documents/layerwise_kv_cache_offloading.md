@@ -3,7 +3,8 @@
 Layerwise offload reduces the NPU memory needed for long prompts by reusing
 a small set of KV buffers across Prefill layers. In a disaggregated deployment,
 `AscendStoreConnector` loads and saves the prefix while `MooncakeConnectorV2`
-pushes each layer to Decode. Decode keeps the active KV cache on the NPU.
+pushes each layer to Decode. Ordinary SFA Decode keeps the active KV cache on
+the NPU. [HiSparse](../../user_guide/feature_guide/hisparse.md) manages its own Host pool.
 
 For installation and configuration, see
 [Layerwise KV Cache Offloading Guide](../../user_guide/feature_guide/layerwise_kv_cache_offloading.md).
@@ -48,13 +49,14 @@ layout fails initialization instead of sharing incorrectly sized storage.
 
 ## Execution pipeline
 
-For each layer:
+The worker can queue a prefetch while an earlier layer is computing.
+Queuing the request does not write to the shared slot. For each layer, the
+worker follows these steps.
 
-1. load the cached prefix from Memcache when required;
-2. wait until the target physical buffer is safe to overwrite;
-3. run attention and update KV;
-4. save the updated KV to host memory; and
-5. prefetch a later layer while computation continues.
+1. Wait for the previous layer's Store save and PD transfer to finish using the slot.
+2. Load the cached prefix into the slot if needed.
+3. Run attention and update KV.
+4. Start the Store save and PD transfer. Both must finish before the next writer reuses the slot.
 
 Multiple physical buffers let transfer and computation overlap. Prefill has
 enough per-layer computation to hide much of the load and save latency, which

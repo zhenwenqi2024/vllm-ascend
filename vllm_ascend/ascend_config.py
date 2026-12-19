@@ -2144,6 +2144,12 @@ def init_ascend_config(vllm_config: VllmConfig) -> AscendConfig:
     apply_ascend_breakable_cudagraph_allowlist()
 
     additional_config = vllm_config.additional_config if vllm_config.additional_config is not None else {}
+    # Reject this retired Ascend option before the Omni extension-key filter.
+    if "sparse_kv_offload_config" in additional_config:
+        raise ValueError(
+            "sparse_kv_offload_config has been removed. Delete it from --additional-config "
+            "even if disabled and reserve NPU memory for the active SFA decode KV cache."
+        )
     offload_options = additional_config.get("expert_offload_config")
     if "dspark_expert_pool" in additional_config or (
         isinstance(offload_options, dict) and "dspark_expert_pool" in offload_options

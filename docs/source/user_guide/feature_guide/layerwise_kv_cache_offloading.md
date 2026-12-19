@@ -1,10 +1,40 @@
 # Layerwise KV Cache Offloading Guide
 
 In a disaggregated Prefill/Decode (PD) deployment, layerwise Prefill offload
-reuses NPU KV buffers across layers on Prefill. Decode keeps its active KV cache in NPU memory.
+reuses NPU KV buffers across layers on Prefill. Ordinary SFA Decode keeps its
+active KV cache on the NPU. [HiSparse](hisparse.md) has its own Host pool.
 
 For the underlying architecture and implementation details, see
 [Layerwise KV Cache Offloading Design](../../developer_guide/Design_Documents/layerwise_kv_cache_offloading.md).
+
+## Choosing a deployment
+
+| Deployment | Support and requirements |
+| :--- | :--- |
+| Layerwise Prefill with ordinary Decode | Supported for the models below. Pair AscendStore with V2 Push on Prefill. Decode needs V2 Push and enough NPU memory for the active KV cache. |
+| HiSparse Decode without shared Prefill buffers | Use `HiSparseConnector` with `MooncakeConnectorV2` on Decode and select MemFabric on both V2 endpoints. Pull is the default. Prefill can run without AscendStore. |
+| Shared Prefill buffers with HiSparse Decode | Use AscendStore on Prefill and V2 MemFabric Push on both endpoints. Use eager Prefill, equal TP sizes and PP=PCP=DCP=1. Pull cannot release a shared slot safely. |
+| HiSparse with AscendStore on the same instance | Use the [single-node pooling setup](hisparse.md#combining-hisparse-with-ascendstore) with both children in `kv_both` mode. Adding a PD connector to that pair is unsupported. |
+| DSpark with shared Prefill buffers | The Store holds target KV only. New requests recompute the prefix to build draft KV. Later chunks of the same request can reload earlier target pages. DSpark with HiSparse PD is unverified. |
+
+## Migrating from sparse KV offload {: #migrate-sparse-kv-offload }
+
+Remove `sparse_kv_offload_config` from `--additional-config` even if it was
+disabled. The key now causes a startup error. For standalone SFA Decode,
+reserve NPU memory for the full active KV cache. Reduce concurrency or the
+context limit if necessary. The old Host offload and DSpark draft-prefix
+transfer have no direct replacement.
+
+If you also used `SfaRemoteD2HConnector` with shared Prefill buffers, follow the
+[two endpoint examples](#layerwise-pd-transfer) and start the
+[D-first proxy](#3-start-the-pd-proxy). Set `use_layerwise: true` on both
+`MooncakeConnectorV2` endpoints. Renaming the connector alone selects Pull
+and fails the buffer reuse check.
+
+V2 uses the Mooncake transport by default. To use MemFabric, set
+`transfer_backend: "memfabric"` on both V2 endpoints. Its default
+`memfabric_transfer_protocol` is `device_urma`. Select a protocol supported
+by both peers. The AscendStore backend is a separate choice.
 
 ## Supported Models
 
@@ -22,7 +52,7 @@ configurations.
 
 ## 1. Preparation
 
-### Prefill Nodes
+### Prefill Nodes {: #prefill-nodes }
 
 For Mooncake Store, follow the setup in
 [Mooncake Layerwise KV Cache Pooling](mooncake_layerwise_adaptation_and_optimization.md).
@@ -87,7 +117,7 @@ Requirements and limitations:
 - When graph execution is enabled with `use_layerwise: true` on
   `AscendStoreConnector`, use `PIECEWISE` graph mode.
 
-### Configure Layerwise PD Transfer (MooncakeConnectorV2)
+### Configure Layerwise PD Transfer (MooncakeConnectorV2) {: #layerwise-pd-transfer }
 
 Use `MooncakeConnectorV2` with `use_layerwise: true` on both endpoints to
 push each layer's KV from Prefill to Decode. The example uses MemCache for
@@ -171,7 +201,7 @@ to enable Decode pool access.
 }'
 ```
 
-Decode keeps its active KV cache in NPU memory.
+In this example, pooling saves and restores prefixes. The active Decode KV cache stays on the NPU.
 
 ### Prefill Buffer and Prefetch Options (AscendStoreConnector)
 

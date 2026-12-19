@@ -68,6 +68,12 @@ class LayerwiseKVPoolScheduler(BaseKVPoolScheduler):
         )
         self.load_async = False
         self.layerwise_offload = self.use_layerwise and get_layerwise_reuse_backing_bytes(kv_cache_config) is not None
+        speculative = getattr(vllm_config, "speculative_config", None)
+        if self.layerwise_offload and getattr(speculative, "method", None) == "dspark":
+            # Shared slots store only target KV. A new request must run the full
+            # prefix to populate its local draft KV. Running chunks still reload
+            # their own target pages through _running_load_spec.
+            self.enable_lookup = False
         self.block_key_hybrid = self.use_block_key_layerwise and self.use_hybrid
         self.layerwise_keys = (
             self.layerwise_backend.bind_layerwise_keys(

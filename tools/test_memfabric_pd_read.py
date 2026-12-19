@@ -4,8 +4,9 @@
 This script starts no vLLM service. The Prefill process owns a deterministic
 NPU buffer and publishes only its MemFabric session and address over a tiny TCP
 control channel. The Decode process creates a local destination, pulls the bytes
-with ``batch_transfer_sync_read``, and verifies them exactly. Only the remote
-Prefill source is registered, matching the production pull-read path.
+with ``batch_transfer_sync_read``, and verifies them exactly. This SDMA check
+registers only the Prefill source. It does not exercise Mooncake V2's default
+MemFabric device_urma protocol, Decode registration or HiSparse Host buffers.
 
 Run Prefill first::
 
@@ -38,6 +39,8 @@ CONTROL_PORT = 29599
 DEFAULT_NUM_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 120.0
 PATTERN_PERIOD = 251
+TRANSFER_PROTOCOL = "sdma"
+TESTED_PATH = f"protocol={TRANSFER_PROTOCOL}, path=HBM-to-HBM, registration=source-only"
 MAX_CONTROL_MESSAGE_BYTES = 64 * 1024
 
 
@@ -131,7 +134,7 @@ def _new_transfer_engine(role: str, local_ip: str, device_id: int):
 
     memfabric_role = MEMFABRIC_ROLE_PREFILL if role == "prefill" else MEMFABRIC_ROLE_DECODE
     manager = GlobalMemfabricTE()
-    manager.configure(role=memfabric_role, device_id=device_id)
+    manager.configure(role=memfabric_role, device_id=device_id, transfer_protocol=TRANSFER_PROTOCOL)
     engine = manager.get_transfer_engine(local_ip)
     return manager, engine
 
@@ -243,7 +246,7 @@ def _run_prefill(args: argparse.Namespace) -> None:
     if not result.get("ok"):
         raise RuntimeError(f"Decode read verification failed: {result.get('error', result)}")
     print(
-        f"[P] PASS: Decode pulled and verified {result['num_bytes']} bytes, sha256={result['sha256']}",
+        f"[P] PASS: {TESTED_PATH}, bytes={result['num_bytes']}, sha256={result['sha256']}",
         flush=True,
     )
 
@@ -328,7 +331,7 @@ def _run_decode(args: argparse.Namespace) -> None:
         assert result is not None
         _send_json(conn, result)
         print(
-            f"[D] PASS: ret=0, bytes={result['num_bytes']}, sha256={result['sha256']}, destination=npu",
+            f"[D] PASS: {TESTED_PATH}, ret=0, bytes={result['num_bytes']}, sha256={result['sha256']}",
             flush=True,
         )
 

@@ -334,6 +334,29 @@ class TestKVPoolScheduler(unittest.TestCase):
                 else:
                     lookup.assert_not_called()
 
+    def test_dspark_cold_draft_cache_skips_target_only_prefix_with_shared_slots(self):
+        request = self._make_lookup_request(prompt_tokens=256, num_tokens=256, num_hashes=16)
+        for method, reuse, expected_hit in (("dspark", True, 0), ("dspark", False, 128), ("mtp", True, 128)):
+            with self.subTest(method=method, reuse=reuse):
+                config = self._make_config(extra_config={"backend": "memcache", "enable_lookup": True})
+                config.speculative_config.method = method
+                cache = make_resolved_cache_config(config)
+                if reuse:
+                    cache.kv_transfer_config = SimpleNamespace(
+                        kv_connector_extra_config={LAYERWISE_REUSE_BACKING_BYTES: 4096}
+                    )
+                scheduler = create_kv_pool_scheduler(config, use_layerwise=True, kv_cache_config=cache)
+                # The store has the first eight target blocks, but this request has no local draft prefix.
+                with patch.object(scheduler, "_get_layerwise_hit_tokens", return_value=128) as probe:
+                    self.assertEqual(scheduler.get_num_new_matched_tokens(request, 0), (expected_hit, False))
+                if not expected_hit:
+                    probe.assert_not_called()
+                    self.assertNotIn(request.request_id, scheduler.load_specs)
+                    previous = scheduler._running_load_spec(MagicMock(), 128)
+                    self.assertTrue(previous.can_load)
+                    self.assertTrue(previous.layerwise_previous_step)
+                    self.assertEqual(previous.kvpool_cached_tokens, 128)
+
     def test_pcp_cache_geometry_and_worker_count(self):
         for pcp_size, dcp_size in ((1, 1), (2, 1), (4, 1), (1, 2)):
             with self.subTest(pcp_size=pcp_size, dcp_size=dcp_size):
