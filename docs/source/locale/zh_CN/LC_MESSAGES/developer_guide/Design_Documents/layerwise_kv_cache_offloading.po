@@ -1,0 +1,115 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) 2026, vllm-ascend team
+# This file is distributed under the same license as the vllm-ascend package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: vllm-ascend\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-08-19 01:55+0000\n"
+"PO-Revision-Date: 2026-08-19 01:55+0000\n"
+"Last-Translator: \n"
+"Language-Team: zh_CN <LL@li.org>\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"Generated-By: detect_po_changes.py\n"
+
+msgid "# Layerwise KV Cache Offloading Design"
+msgstr ""
+
+msgid ""
+"Layerwise offload reduces the NPU memory needed for long prompts by reusing\n"
+"a small set of KV buffers across Prefill layers. In a disaggregated deployment,\n"
+"`AscendStoreConnector` loads and saves the prefix while `MooncakeConnectorV2`\n"
+"pushes each layer to Decode. Decode keeps the active KV cache on the NPU."
+msgstr ""
+
+msgid ""
+"For installation and configuration, see\n"
+"[Layerwise KV Cache Offloading Guide](../../user_guide/feature_guide/layerwise_kv_cache_offloading.md)."
+msgstr ""
+
+msgid "## Layerwise Prefill Offload"
+msgstr ""
+
+msgid "*Layerwise Prefill Offload. Source [RFC #48203](https://github.com/vllm-project/vllm/issues/48203).*"
+msgstr ""
+
+msgid "## Buffer planning"
+msgstr ""
+
+msgid ""
+"Layerwise Prefill Offload maps many logical cache-bearing layers onto fewer\n"
+"physical NPU buffers. Some layers can keep dedicated buffers; the remaining\n"
+"compatible layers share a reusable buffer pool."
+msgstr "分层Prefill卸载将许多承载缓存的逻辑层映射到更少的物理NPU缓冲区。某些层可以保留专用缓冲区；其余兼容的层共享一个可复用的缓冲区池。"
+
+msgid "For a uniform cache layout:"
+msgstr "对于统一的缓存布局："
+
+msgid ""
+"The footprint ratio assumes a uniform cache layout with equal-size layer\n"
+"buffers. It describes only main-KV storage and does not include the indexer or\n"
+"other fixed NPU allocations."
+msgstr "占用率假设采用等大小层缓冲区的统一缓存布局。它仅描述主KV存储，不包括索引器或其他固定的NPU分配。"
+
+msgid ""
+"Reusable layers are assigned to the shared buffers in round-robin order.\n"
+"Compatible KV entries participate in buffer rotation according to the model's\n"
+"reuse policy. Dedicated layers and MTP draft caches keep resident buffers.\n"
+"Indexer cache reuse depends on the model's cache layout."
+msgstr ""
+"可复用的层按轮询顺序分配给共享缓冲区。\n"
+"兼容的 KV 条目按照模型的重用策略参与缓冲区轮换。专用层和 MTP draft 缓存保留常驻缓冲区。\n"
+"Indexer 缓存复用取决于模型的缓存布局。"
+
+msgid ""
+"Before tensor descriptors are merged, the planner validates cache\n"
+"specifications, tensor sizes, and optional indexer layouts. An incompatible\n"
+"layout fails initialization instead of sharing incorrectly sized storage."
+msgstr "在合并张量描述符之前，规划器验证缓存规格、张量大小和可选的索引器布局。不兼容的布局会导致初始化失败，而不是共享大小错误的存储。"
+
+msgid "## Execution pipeline"
+msgstr ""
+
+msgid "For each layer:"
+msgstr "对于每一层："
+
+msgid ""
+"1. load the cached prefix from Memcache when required;\n"
+"2. wait until the target physical buffer is safe to overwrite;\n"
+"3. run attention and update KV;\n"
+"4. save the updated KV to host memory; and\n"
+"5. prefetch a later layer while computation continues."
+msgstr ""
+"1. 需要时从Memcache加载缓存的prefix；\n"
+"2. 等待目标物理缓冲区可以安全覆盖；\n"
+"3. 运行attention并更新KV；\n"
+"4. 将更新后的KV保存到主机内存；以及\n"
+"5. 在计算继续时预取后续层。"
+
+msgid ""
+"Multiple physical buffers let transfer and computation overlap. Prefill has\n"
+"enough per-layer computation to hide much of the load and save latency, which\n"
+"is why full-layer transfer is suitable for this stage."
+msgstr "多个物理缓冲区使传输和计算可以重叠。Prefill有足够的每层计算量来隐藏大部分加载和保存延迟，这就是为什么完整层传输适合此阶段。"
+
+msgid "## Reuse invariant"
+msgstr ""
+
+msgid ""
+"A physical buffer cannot be reused until every consumer of its previous\n"
+"contents has finished. The Store save and outstanding PD transfer must\n"
+"complete before reuse. In `MultiConnector`, the layerwise PD connector signals\n"
+"when the transfer has finished so AscendStore can safely reuse the buffer."
+msgstr ""
+
+msgid ""
+"The implementation tracks completion by physical storage slot rather than only\n"
+"by logical layer name. This matters because several logical layers can refer to\n"
+"the same NPU address."
+msgstr "该实现按物理存储槽位而非仅按逻辑层名称跟踪完成状态。这一点很重要，因为多个逻辑层可能引用同一个NPU地址。"

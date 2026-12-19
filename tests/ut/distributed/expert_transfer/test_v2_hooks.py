@@ -91,7 +91,6 @@ def make_runner(load_hook_class, *, manager=None, has_prefill=False):
             # The stub parent creates no host-offload owners.
             "track_host_offload_owners": lambda: nullcontext([]),
             "has_kv_transfer_group": lambda: False,
-            # D2H runner hooks: stubs so the isolated module resolves the import.
             "should_skip_allreduce_across_dp_group": lambda _vc, *, includes_draft_vote: False,
             "nullcontext": nullcontext,
             "lmhead_tp_enable": lambda: False,
