@@ -497,6 +497,7 @@
 # ** 17b. File: platform/patch_verification_capacity.py**
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #   1. `vllm.v1.engine.core.EngineCoreProc.run_engine_core` (via `patch_engine_core.py`)
+#   2. `vllm.v1.core.sched.scheduler.Scheduler.{__init__,_update_request_with_output}`
 #    Why:
 #       Near max_model_len the scheduler clips a speculative verification step
 #       below the fixed capture width. Graph-only fine-grained TP then falls
@@ -504,10 +505,16 @@
 #    How:
 #       Before workers and KV sizing, give the engine-private copy a decode
 #       verification capacity large enough for a full step, including one
-#       in-flight async step. The scheduler keeps the public stopping limit and
-#       uses the private capacity only for decode caps/padding. Model RoPE
-#       tables and declared position limits are not extended; unusable tail
-#       rows are clamped there and never delivered. The public renderer is
+#       in-flight async step (plus one extra slot for upstream AsyncScheduler,
+#       whose early-stop guard does not cap at public_max_model_len).
+#       RecomputeScheduler and DyntraLBScheduler keep self.max_model_len at the
+#       public limit and use self.verification_capacity for decode caps/padding;
+#       upstream Scheduler/AsyncScheduler keep self.max_model_len at the
+#       verification capacity and restore the public limit inside
+#       _update_request_with_output so check_stop stays at the public context.
+#       RoPE cache tables allocate 2 * num_speculative_tokens extra rows via
+#       vllm_ascend.ops.rope_cache.rope_cache_extra_rows() so verification
+#       positions never need per-token clamps. The public renderer is
 #       deliberately left untouched so full-context requests are not rejected.
 #    Related PR:
 #       https://github.com/vllm-project/vllm-ascend/pull/29044

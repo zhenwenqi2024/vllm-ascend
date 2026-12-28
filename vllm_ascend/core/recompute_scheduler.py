@@ -111,6 +111,7 @@ class RecomputeScheduler(Scheduler):
     """
 
     prefill_capacity_bound: bool
+    _ascend_handles_verification_capacity = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

@@ -147,6 +147,14 @@ class DyntraLBPolicyMixin(_SchedulerBase):
         self._lb_kv_prefetch_enabled: bool = False
         self._lb_admission_candidates: list[Request] = []
         self._lb_admit_req_ids: set[str] | None = None
+        if getattr(self, "_ascend_handles_verification_capacity", False):
+            capacity = getattr(self.scheduler_config, "decode_verification_capacity", None)
+            public_limit = getattr(self.scheduler_config, "public_max_model_len", None)
+            if capacity is not None and public_limit is not None:
+                self.verification_capacity = int(capacity)
+                self.max_model_len = int(public_limit)
+            elif not hasattr(self, "verification_capacity"):
+                self.verification_capacity = self.max_model_len
 
     def _waiting_requests_in_schedule_order(self) -> list[Request]:
         return [*self.kv_holding_waiting, *self.waiting]
@@ -401,6 +409,7 @@ class DyntraLBPolicyMixin(_SchedulerBase):
 
 class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
     prefill_capacity_bound: bool
+    _ascend_handles_verification_capacity = True
 
     def schedule(self, throttle_prefills: bool = False) -> SchedulerOutput:
         self.current_step += 1
@@ -472,7 +481,7 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
                 # tokens, so that we can be sure no further steps are needed even if
                 # they are all rejected.
                 and request.num_computed_tokens + 2 - request.num_output_placeholders
-                >= request.num_prompt_tokens + request.max_tokens
+                >= min(request.num_prompt_tokens + request.max_tokens, self.max_model_len)
             ):
                 # Async scheduling: Avoid scheduling an extra step when we are sure that
                 # the previous step has reached request.max_tokens. We don't schedule
@@ -514,7 +523,7 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
             # This is necessary when using spec decoding.
             num_new_tokens = min(
                 num_new_tokens,
-                self.max_model_len - request.num_computed_tokens - self.num_sampled_tokens_per_step,
+                self.verification_capacity - request.num_computed_tokens - self.num_sampled_tokens_per_step,
             )
 
             # Schedule encoder inputs.
@@ -890,7 +899,10 @@ class DyntraLBScheduler(DyntraLBPolicyMixin, Scheduler):
                         and not prefill_scheduled
                     ):
                         num_new_tokens = 1 + self.num_spec_tokens
-                        if num_new_tokens > token_budget or num_computed_tokens + num_new_tokens > self.max_model_len:
+                        if (
+                            num_new_tokens > token_budget
+                            or num_computed_tokens + num_new_tokens > self.verification_capacity
+                        ):
                             # Prefer to not schedule than schedule un-padded here.
                             break
                         pad_spec_decode = True

@@ -13,12 +13,98 @@ output stopping limit unchanged.
 from __future__ import annotations
 
 import math
+from functools import wraps
 from typing import Any
 
 from vllm.logger import init_logger
 from vllm.utils.math_utils import round_up
 
 logger = init_logger(__name__)
+
+_PUBLIC_ASYNC_STOP_GUARD_SCHEDULERS = frozenset(
+    {
+        "vllm_ascend.core.recompute_scheduler.RecomputeScheduler",
+        "vllm_ascend.core.recompute_scheduler.AsyncRecomputeScheduler",
+        "vllm_ascend.core.recompute_scheduler.DyntraLBRecomputeScheduler",
+        "vllm_ascend.core.recompute_scheduler.AsyncDyntraLBRecomputeScheduler",
+        "vllm_ascend.core.dyntra_lb_scheduler.DyntraLBScheduler",
+        "vllm_ascend.core.dyntra_lb_scheduler.AsyncDyntraLBScheduler",
+    }
+)
+
+
+def get_verification_capacity_limits(scheduler_config: Any) -> tuple[int, int] | None:
+    """Return ``(public_max_model_len, verification_capacity)`` when configured."""
+    public_limit = getattr(scheduler_config, "public_max_model_len", None)
+    capacity = getattr(scheduler_config, "decode_verification_capacity", None)
+    if public_limit is None or capacity is None:
+        return None
+    return int(public_limit), int(capacity)
+
+
+def _set_verification_capacity_limits(scheduler_config: Any, public_limit: int, capacity: int) -> None:
+    object.__setattr__(scheduler_config, "public_max_model_len", public_limit)
+    object.__setattr__(scheduler_config, "decode_verification_capacity", capacity)
+
+
+def _scheduler_has_public_async_stop_guard(scheduler_config: Any) -> bool:
+    from vllm_ascend.core.recompute_scheduler import RecomputeSchedulerConfig
+
+    if isinstance(scheduler_config, RecomputeSchedulerConfig):
+        return True
+    scheduler_cls = getattr(scheduler_config, "scheduler_cls", None)
+    if isinstance(scheduler_cls, str):
+        return scheduler_cls in _PUBLIC_ASYNC_STOP_GUARD_SCHEDULERS
+    if isinstance(scheduler_cls, type):
+        qualname = f"{scheduler_cls.__module__}.{scheduler_cls.__qualname__}"
+        return qualname in _PUBLIC_ASYNC_STOP_GUARD_SCHEDULERS
+    return False
+
+
+def apply_scheduler_verification_capacity_patch() -> None:
+    """Patch upstream Scheduler so non-Recompute/Dyntra schedulers also work."""
+    from vllm.v1.core.sched.scheduler import Scheduler
+
+    original_init = Scheduler.__init__
+    if not getattr(original_init, "_ascend_verification_capacity", False):
+
+        @wraps(original_init)
+        def init_with_verification_capacity(self, *args, **kwargs):
+            original_init(self, *args, **kwargs)
+            if getattr(self, "_ascend_handles_verification_capacity", False):
+                return
+            limits = get_verification_capacity_limits(self.scheduler_config)
+            if limits is None:
+                return
+            public_limit, capacity = limits
+            # Upstream Scheduler.schedule() clamps and pads against
+            # self.max_model_len. Keep it at the private verification capacity
+            # and restore public_limit only inside _update_request_with_output().
+            self._ascend_public_max_model_len = public_limit
+            self.verification_capacity = capacity
+            self.max_model_len = capacity
+
+        init_with_verification_capacity._ascend_verification_capacity = True  # type: ignore[attr-defined]
+        Scheduler.__init__ = init_with_verification_capacity
+
+    original_update = Scheduler._update_request_with_output
+    if not getattr(original_update, "_ascend_verification_capacity", False):
+
+        @wraps(original_update)
+        def update_with_public_limit(self, request, new_token_ids, is_stale=False):
+            public_limit = getattr(self, "_ascend_public_max_model_len", None)
+            if public_limit is None:
+                return original_update(self, request, new_token_ids, is_stale=is_stale)
+            orig_max_model_len = self.max_model_len
+            self.max_model_len = public_limit
+            try:
+                return original_update(self, request, new_token_ids, is_stale=is_stale)
+            finally:
+                self.max_model_len = orig_max_model_len
+
+        update_with_public_limit._ascend_verification_capacity = True  # type: ignore[attr-defined]
+        Scheduler._update_request_with_output = update_with_public_limit
+
 
 def _decode_graph_is_full(config: Any) -> bool:
     from vllm.config import CUDAGraphMode
@@ -64,10 +150,6 @@ def compute_verification_capacity(config: Any) -> int | None:
         return None
 
     scheduler = config.scheduler_config
-    from vllm_ascend.core.recompute_scheduler import RecomputeSchedulerConfig
-
-    if not isinstance(scheduler, RecomputeSchedulerConfig):
-        return None
 
     parallel = config.parallel_config
     if parallel.data_parallel_size <= 1 or parallel.pipeline_parallel_size != 1:
@@ -85,9 +167,15 @@ def compute_verification_capacity(config: Any) -> int | None:
     # verification width near the context limit can miss the captured graph.
     # Async scheduling can keep one verification step in flight; its drafts
     # must remain schedulable until rejection rolls them back.
+    # Upstream AsyncScheduler does not cap its early-stop guard at the public
+    # limit, so reserve one extra sampled-token slot for that check.
     num_spec = int(spec.num_speculative_tokens)
-    in_flight = 2 if scheduler.async_scheduling else 1
-    return int(target.max_model_len) + num_spec * in_flight
+    public_limit = int(target.max_model_len)
+    if scheduler.async_scheduling:
+        extra = 2 * num_spec if _scheduler_has_public_async_stop_guard(scheduler) else 2 * num_spec + 1
+    else:
+        extra = num_spec
+    return public_limit + extra
 
 
 def _allocation_alignment(config: Any, public_max_model_len: int) -> int:
@@ -114,12 +202,8 @@ def reserve_verification_capacity(config: Any) -> None:
     if capacity is None:
         return
 
-    from vllm_ascend.core.recompute_scheduler import RecomputeSchedulerConfig
-
     scheduler = config.scheduler_config
-    if not isinstance(scheduler, RecomputeSchedulerConfig):
-        return
-    if scheduler.decode_verification_capacity is not None:
+    if get_verification_capacity_limits(scheduler) is not None:
         return
 
     public_limit = int(config.model_config.max_model_len)
@@ -128,8 +212,8 @@ def reserve_verification_capacity(config: Any) -> None:
     # Mamba block can inflate the hybrid KV group LCM and graph workspace.
     allocation = int(round_up(capacity, alignment))
 
-    scheduler.public_max_model_len = public_limit
-    scheduler.decode_verification_capacity = capacity
+    _set_verification_capacity_limits(scheduler, public_limit, capacity)
+    apply_scheduler_verification_capacity_patch()
 
     # Keep the public config unchanged.  This engine-private limit only sizes
     # workers, request state, block tables and KV planning for verification
